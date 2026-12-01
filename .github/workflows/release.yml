@@ -79,12 +79,10 @@ jobs:
 
           if [ "$published" = false ]; then
             cp "$package" dist/pkg_dharma_form.zip
-            notes="docs/releases/$tag.md"
-            if [ -f "$notes" ]; then
-              gh release create "$tag" "$package" dist/pkg_dharma_form.zip --target "$GITHUB_SHA" --title "Dharma Form $version" --notes-file "$notes"
-            else
-              gh release create "$tag" "$package" dist/pkg_dharma_form.zip --target "$GITHUB_SHA" --title "Dharma Form $version" --generate-notes
-            fi
+            notes="$(mktemp)"
+            trap 'unlink "$notes"' EXIT
+            python3 tools/release_notes.py "$version" "$GH_REPO" "$checksum" > "$notes"
+            gh release create "$tag" "$package" dist/pkg_dharma_form.zip --target "$GITHUB_SHA" --title "Dharma Form $version" --notes-file "$notes"
           fi
 
           git config user.name "github-actions[bot]"
