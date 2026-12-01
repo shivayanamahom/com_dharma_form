@@ -71,6 +71,20 @@ return new class () implements InstallerScriptInterface {
             . ' OR (folder = ' . $db->quote('task') . ' AND element = ' . $db->quote('dharmaform') . ') OR (folder = ' . $db->quote('dharmashop') . ' AND element = ' . $db->quote('dharmaform') . '))'
         )->execute();
 
+        // Старые пакеты копировали манифест под именем файла сборки.
+        $legacy = JPATH_MANIFESTS . '/packages/pkg_dharma_form.xml';
+        $current = JPATH_MANIFESTS . '/packages/pkg_dharmaform.xml';
+        if (is_file($current) && is_file($legacy)) {
+            $old = @simplexml_load_file($legacy, \SimpleXMLElement::class, LIBXML_NONET);
+            if ($old !== false && (string) $old->packagename === 'dharmaform') {
+                try {
+                    \Joomla\Filesystem\File::delete($legacy);
+                } catch (\Throwable) {
+                    // Ненужный прежний манифест не должен прерывать обновление.
+                }
+            }
+        }
+
         return true;
     }
 };

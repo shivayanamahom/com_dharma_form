@@ -66,7 +66,7 @@ final class SubmissionRetentionService
         $total    = 0;
 
         // NULL означает бессрочное хранение. Для новых заявок наследуемый срок вычислен при записи.
-        $or = [$db->quoteName('purge_after') . ' <= ' . $db->quote($today)];
+        $or = [$db->quoteName('purge_after') . ' < ' . $db->quote($today)];
 
         if ($spamDays > 0) {
             $or[] = '(' . $db->quoteName('is_spam') . ' = 1 AND ' . $db->quoteName('created') . ' < ' . $db->quote(Factory::getDate('-' . $spamDays . ' days')->toSql()) . ')';
