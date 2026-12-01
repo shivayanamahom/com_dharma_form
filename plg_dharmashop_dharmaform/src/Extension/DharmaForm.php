@@ -50,9 +50,18 @@ final class DharmaForm extends CMSPlugin implements SubscriberInterface
 
         $db  = Factory::getContainer()->get(DatabaseInterface::class);
         $id  = (int) $event->getArgument('id');
-        $row = $db->setQuery(
-            'SELECT id, catid, title, cover, price_min, price_max, variants_count FROM ' . $db->quoteName('#__dharmashop_products') . ' WHERE id = ' . $id . ' AND state = 1'
-        )->loadObject();
+        $levels = implode(',', array_map('intval', Factory::getApplication()->getIdentity()->getAuthorisedViewLevels()) ?: [0]);
+        $catalog = $db->quote('com_dharmashop');
+        $products = $db->quoteName('#__dharmashop_products');
+        $categories = $db->quoteName('#__categories');
+        // Повторяем проверку видимости карточки Dharma Shop, включая закрытые родительские категории.
+        $row = $db->setQuery('SELECT p.id, p.catid, p.title, p.cover, p.price_min, p.price_max, p.variants_count'
+            . ' FROM ' . $products . ' p INNER JOIN ' . $categories . ' c ON c.id = p.catid'
+            . ' WHERE p.id = ' . $id . ' AND p.state = 1 AND c.extension = ' . $catalog
+            . ' AND c.published = 1 AND c.access IN (' . $levels . ')'
+            . ' AND NOT EXISTS (SELECT 1 FROM ' . $categories . ' blocked WHERE blocked.extension = ' . $catalog
+            . ' AND blocked.lft <= c.lft AND blocked.rgt >= c.rgt'
+            . ' AND (blocked.published <> 1 OR blocked.access NOT IN (' . $levels . ')))')->loadObject();
 
         if (!$row) {
             return;
@@ -63,7 +72,12 @@ final class DharmaForm extends CMSPlugin implements SubscriberInterface
             : '';
 
         $price = $this->price($row->price_min, $row->price_max);
-        $url   = SiteUrl::base() . Route::_('index.php?option=com_dharmashop&view=product&id=' . $id . '&catid=' . (int) $row->catid, false);
+        $route = Route::_('index.php?option=com_dharmashop&view=product&id=' . $id . '&catid=' . (int) $row->catid, false);
+        $basePath = rtrim(Uri::root(true), '/');
+        if ($basePath !== '' && str_starts_with($route, $basePath . '/')) {
+            $route = substr($route, strlen($basePath));
+        }
+        $url = SiteUrl::base() . '/' . ltrim($route, '/');
         $cover = trim((string) preg_replace('~#.*$~', '', (string) $row->cover));
         $lines = [Text::_('PLG_DHARMASHOP_DHARMAFORM_LINE_PRODUCT') => $row->title . ($sku !== '' ? ' (' . Text::_('PLG_DHARMASHOP_DHARMAFORM_SKU') . ' ' . $sku . ')' : '')];
 

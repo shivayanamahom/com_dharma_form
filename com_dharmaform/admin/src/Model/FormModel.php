@@ -216,8 +216,8 @@ class FormModel extends AdminModel
             $table->title    = Text::sprintf('COM_DHARMAFORM_FORM_COPY_TITLE', $table->title);
             $table->state    = 0;
             $table->ordering = 0;
-            $table->created  = Factory::getDate()->toSql();
             $table->modified = null;
+            $this->prepareTable($table);
 
             if (!$table->check() || !$table->store()) {
                 $this->setError($table->getError());

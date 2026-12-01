@@ -78,30 +78,25 @@ final class FileUploader
      * (`administrator`, `libraries`, `plugins`, `media` и т. п.) и пути с `..` не принимаются: туда кладётся файл закрытия
      * доступа, а загруженное не должно оказаться среди кода сайта. Вместо них берётся каталог по умолчанию.
      */
-    public static function baseDir(): string
+    public static function baseDir(?string $configured = null): string
     {
-        $default = str_replace('\\', '/', JPATH_ROOT) . '/files/dharmaform';
-        $dir     = trim((string) ComponentHelper::getParams('com_dharmaform')->get('upload_dir', ''));
-
-        if ($dir === '') {
+        $root = str_replace('\\', '/', (string) (realpath(JPATH_ROOT) ?: JPATH_ROOT));
+        $default = $root . '/files/dharmaform';
+        $dir = trim($configured ?? (string) ComponentHelper::getParams('com_dharmaform')->get('upload_dir', ''));
+        if ($dir === '' || str_contains($dir, '..') || str_contains($dir, "\0")) {
+            $dir = $default;
+        }
+        $dir = rtrim(str_replace('\\', '/', $dir), '/');
+        if (!str_starts_with($dir, '/') && !preg_match('~^[A-Za-z]:/~', $dir)) {
+            $dir = $root . '/' . $dir;
+        }
+        $dir = self::physicalPath($dir);
+        if ($dir === $root || str_starts_with($root . '/', $dir . '/')) {
             return $default;
         }
-
-        if (!str_starts_with($dir, '/') && !preg_match('~^[A-Za-z]:[\\\\/]~', $dir)) {
-            $dir = JPATH_ROOT . '/' . $dir;
-        }
-
-        $dir  = rtrim(str_replace('\\', '/', $dir), '/');
-        $root = rtrim(str_replace('\\', '/', JPATH_ROOT), '/');
-
-        if ($dir === '' || str_contains($dir, '..') || str_contains($dir, "\0") || $dir === $root || str_starts_with($root . '/', $dir . '/')) {
-            return $default;
-        }
-
         if (str_starts_with($dir, $root . '/')) {
-            $first = explode('/', substr($dir, \strlen($root) + 1))[0];
-
-            if (\in_array(strtolower($first), self::FORBIDDEN_DIRS, true)) {
+            $first = explode('/', substr($dir, strlen($root) + 1))[0];
+            if (in_array(strtolower($first), self::FORBIDDEN_DIRS, true)) {
                 return $default;
             }
         }
@@ -109,7 +104,17 @@ final class FileUploader
         return $dir;
     }
 
-    /** Расширения из списка: строчные буквы и цифры без точки, без всегда запрещённых. @return string[] */
+    /** Разрешаем уже существующие части пути до выдачи и записи вложений. */
+    private static function physicalPath(string $path): string
+    {
+        $parent = $path;
+        while (!file_exists($parent) && dirname($parent) !== $parent) {
+            $parent = dirname($parent);
+        }
+
+        return str_replace('\\', '/', (string) (realpath($parent) ?: $parent)) . substr($path, strlen($parent));
+    }
+
     private static function parse(string $list): array
     {
         $out = [];
@@ -206,19 +211,26 @@ final class FileUploader
      *
      * @return array<int, array{field: string, name: string, path: string, size: int, mime: string}> то, что записывается в заявку
      */
-    public static function store(array $items): array
+    public static function store(array $items, ?string $directory = null): array
     {
         if (!$items) {
             return [];
         }
 
-        $base = self::baseDir();
+        $base = self::baseDir($directory);
         $sub  = gmdate('Y') . '/' . gmdate('m');
         $dir  = $base . '/' . $sub;
 
+        if (self::physicalPath($base) !== $base) {
+            return [];
+        }
         self::protect($base);
 
         if (!is_dir($dir) && !@mkdir($dir, 0750, true) && !is_dir($dir)) {
+            return [];
+        }
+
+        if (str_replace('\\', '/', (string) realpath($dir)) !== $dir) {
             return [];
         }
 
@@ -239,15 +251,17 @@ final class FileUploader
     }
 
     /** Полный путь сохранённого файла или null, если путь не наш или файла нет. */
-    public static function resolve(string $stored): ?string
+    public static function resolve(string $stored, ?string $directory = null): ?string
     {
         if (!preg_match(self::STORED, $stored)) {
             return null;
         }
 
-        $path = self::baseDir() . '/' . $stored;
+        $base = self::baseDir($directory);
+        $path = $base . '/' . $stored;
+        $real = realpath($path);
 
-        return is_file($path) ? $path : null;
+        return $real !== false && str_replace('\\', '/', $real) === $path && is_file($real) ? $real : null;
     }
 
     /**
@@ -257,12 +271,12 @@ final class FileUploader
      *
      * @return int сколько файлов удалено
      */
-    public static function deleteFiles(array $files): int
+    public static function deleteFiles(array $files, ?string $directory = null): int
     {
         $count = 0;
 
         foreach ($files as $file) {
-            $path = \is_array($file) && isset($file['path']) ? self::resolve((string) $file['path']) : null;
+            $path = \is_array($file) && isset($file['path']) ? self::resolve((string) $file['path'], $directory) : null;
 
             if ($path !== null && @unlink($path)) {
                 $count++;

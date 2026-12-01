@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace Dharma\Component\DharmaForm\Site\Service;
 
 use Dharma\Component\DharmaForm\Administrator\Forms\FormSanitizer;
+use Dharma\Component\DharmaForm\Administrator\Forms\SubmissionFields;
 use Joomla\CMS\Component\ComponentHelper;
 use Joomla\CMS\Factory;
 use Joomla\CMS\Language\Text;
@@ -49,11 +50,19 @@ final class FormSubmission
     public function submit(array $form, array $input, string $ip): array
     {
         $params  = $form['params'];
+        $ipHash = SubmissionGuard::ipHash(ClientIp::bucket($ip));
+        $limit = (int) $params['protect_rate_limit'];
+        try {
+            // Считаем и некорректные попытки до проверки вложений. Успешные заявки имеют свой лимит ниже.
+            if (!RequestThrottle::allow('attempt:ip:' . $ipHash, max(30, $limit * 3), 600)) {
+                return $this->fail(Text::_('COM_DHARMAFORM_FORM_ERROR_RATE'));
+            }
+        } catch (\Throwable) {
+            return $this->fail(Text::_('COM_DHARMAFORM_FORM_ERROR_TEMPORARY'));
+        }
         if (!SubmissionGuard::envelopeOk($input, $params)) {
             return $this->fail(Text::_('COM_DHARMAFORM_FORM_ERROR_REFRESH'));
         }
-        $ipHash = SubmissionGuard::ipHash(ClientIp::bucket($ip));
-        $limit = (int) $params['protect_rate_limit'];
         $recent = $limit > 0 ? $this->recent($ipHash) : 0;
         if ($limit > 0 && $recent >= $limit * 3) {
             return $this->fail(Text::_('COM_DHARMAFORM_FORM_ERROR_RATE'));
@@ -87,7 +96,7 @@ final class FormSubmission
                 $uploads = array_merge($uploads, $result['items']);
 
                 if ($result['items']) {
-                    $data[$this->labelOf($field)] = implode(', ', array_column($result['items'], 'name'));
+                    $data[$name] = ['label' => $this->labelOf($field), 'value' => implode(', ', array_column($result['items'], 'name')), 'primary' => false];
                 }
 
                 continue;
@@ -105,24 +114,20 @@ final class FormSubmission
                 continue;
             }
 
-            if ($result['value'] !== '') {
-                $data[$this->labelOf($field)] = $result['value'];
+            if ($result['value'] === '') {
+                continue;
             }
 
             $target = (string) $field['maps_to'] !== '' ? (string) $field['maps_to'] : ($type === 'tel' ? 'phone' : ($type === 'email' ? 'email' : ''));
-
-            if ($target !== '' && isset($main[$target]) && $main[$target] === '') {
+            $primary = $target !== '' && isset($main[$target]) && $main[$target] === '';
+            if ($primary) {
                 $main[$target] = $result['value'];
             }
+            $data[$name] = ['label' => $this->labelOf($field), 'value' => $result['value'], 'primary' => $primary];
         }
 
         if ($errors) {
             return ['ok' => false, 'error' => '', 'errors' => $errors, 'spam' => false, 'submission_id' => 0];
-        }
-
-        $contact = [$main['phone'], $main['email']];
-        if ($this->isDuplicate((int) $form['id'], $contact, $data)) {
-            return $this->fail(Text::_('COM_DHARMAFORM_FORM_ERROR_DUPLICATE'));
         }
 
         try {
@@ -133,15 +138,12 @@ final class FormSubmission
             if ($flood > 0 && !RequestThrottle::allow('submit:form:' . (int) $form['id'], $flood, 600)) {
                 return $this->fail(Text::_('COM_DHARMAFORM_FORM_ERROR_RATE'));
             }
-            if (!empty($params['protect_replay']) && !SubmissionGuard::consumeStamp((string) $input['stamp'])) {
-                return $this->fail(Text::_('COM_DHARMAFORM_FORM_ERROR_DUPLICATE'));
-            }
         } catch (\Throwable) {
             return $this->fail(Text::_('COM_DHARMAFORM_FORM_ERROR_TEMPORARY'));
         }
 
         $verdict = SubmissionGuard::inspect($input, $params, [
-            'text'        => implode(' ', $data),
+            'text'        => implode(' ', array_column($data, 'value')),
             'email'       => $main['email'],
             'ip'          => $ip,
             'rate_hit'    => $limit > 0 && $recent >= $limit,
@@ -152,19 +154,26 @@ final class FormSubmission
         $context = (string) ($input['ctx'] ?? '') !== '' ? ContextResolver::resolve((string) $input['ctx'], $params) : null;
 
         foreach ($context['lines'] ?? [] as $label => $value) {
-            $data[$label] = $value;
+            $data['context:' . $label] = ['label' => $label, 'value' => $value, 'primary' => false];
+        }
+        if (!$spam && $this->isDuplicate((int) $form['id'], [$main['phone'], $main['email']], $data)) {
+            return $this->fail(Text::_('COM_DHARMAFORM_FORM_ERROR_DUPLICATE'));
         }
 
-        $stored  = $spam ? [] : FileUploader::store($uploads);
+        $directory = FileUploader::baseDir();
+        $stored = $spam ? [] : FileUploader::store($uploads, $directory);
 
         if ($uploads && !$spam && \count($stored) !== \count($uploads)) {
-            FileUploader::deleteFiles($stored);
+            FileUploader::deleteFiles($stored, $directory);
 
             return $this->fail(Text::_('COM_DHARMAFORM_FORM_ERROR_FILE_UPLOAD'));
         }
 
         $now  = Factory::getDate();
         $global = ComponentHelper::getParams('com_dharmaform');
+        $mxPending = !$spam && $main['email'] !== '' && !empty($params['protect_mx'])
+            && !SubmissionGuard::ipInList($ip, (string) $global->get('spam_ip_whitelist', ''))
+            ? max(1, (int) $params['protect_score_limit']) : 0;
         $days   = $params['retention_days'] !== '' ? max(0, (int) $params['retention_days']) : max(0, (int) $global->get('retention_days', 365));
 
         // Спам хранится меньше: срок для него в настройках компонента (если он короче общего).
@@ -181,6 +190,7 @@ final class FormSubmission
             'message'     => $main['message'],
             'fields'      => json_encode($data, JSON_UNESCAPED_UNICODE),
             'files'       => json_encode($stored, JSON_UNESCAPED_UNICODE),
+            'upload_directory' => $stored ? $directory : null,
             'page_url'    => mb_substr($pageUrl, 0, 500),
             'utm'         => json_encode($this->utm((array) ($input['utm'] ?? [])), JSON_UNESCAPED_UNICODE),
             'meta'        => json_encode(VisitorInfo::collect($ip, (array) ($input['server'] ?? []), (string) ($input['env'] ?? '')), JSON_UNESCAPED_UNICODE),
@@ -193,12 +203,32 @@ final class FormSubmission
             'state'       => 1,
             'created'     => $now->toSql(),
             'purge_after' => $days > 0 ? Factory::getDate('+' . $days . ' days')->format('Y-m-d') : null,
+            'mx_pending'  => $mxPending,
+            'notify_after' => $mxPending || ($global->get('notify_new', 1) && (!$spam || $global->get('notify_spam', 0))) ? $now->toSql() : null,
         ];
 
+        $transaction = false;
         try {
+            $this->db->transactionStart();
+            $transaction = true;
+            if (!empty($params['protect_replay']) && !SubmissionGuard::consumeStamp((string) $input['stamp'], $this->db)) {
+                $this->db->transactionRollback();
+                FileUploader::deleteFiles($stored, $directory);
+
+                return $this->fail(Text::_('COM_DHARMAFORM_FORM_ERROR_DUPLICATE'));
+            }
             $this->db->insertObject('#__dharmaform_submissions', $row, 'id');
+            $this->db->transactionCommit();
         } catch (\Throwable) {
-            FileUploader::deleteFiles($stored);
+            try {
+                if ($transaction) {
+                    $this->db->transactionRollback();
+                }
+            } catch (\Throwable) {
+                // Сбой соединения не должен скрыть сообщение о неудачной записи.
+            } finally {
+                FileUploader::deleteFiles($stored, $directory);
+            }
 
             return $this->fail(Text::_('COM_DHARMAFORM_FORM_ERROR_SAVE'));
         }
@@ -396,7 +426,8 @@ final class FormSubmission
         }
 
         $sql = 'SELECT COUNT(*) FROM ' . $db->quoteName('#__dharmaform_submissions') . ' WHERE form_id = ' . $formId
-            . ' AND fields = ' . $db->quote(json_encode($data, JSON_UNESCAPED_UNICODE))
+            . ' AND is_spam = 0 AND fields IN (' . $db->quote(json_encode($data, JSON_UNESCAPED_UNICODE))
+            . ', ' . $db->quote(json_encode(SubmissionFields::values($data), JSON_UNESCAPED_UNICODE)) . ')'
             . ' AND created >= ' . $db->quote(Factory::getDate('-' . self::DUPLICATE_MINUTES . ' minutes')->toSql())
             . ' AND (' . implode(' OR ', $where) . ')';
 

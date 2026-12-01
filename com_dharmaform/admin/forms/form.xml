@@ -191,7 +191,7 @@
 				<option value="0">JNO</option>
 				<option value="1">JYES</option>
 			</field>
-			<field name="protect_score_limit" type="number" label="COM_DHARMAFORM_FORM_PROTECT_SCORE_LIMIT_LABEL" description="COM_DHARMAFORM_FORM_PROTECT_SCORE_LIMIT_DESC" default="3" min="1" max="20" filter="integer" />
+			<field name="protect_score_limit" type="number" label="COM_DHARMAFORM_FORM_PROTECT_SCORE_LIMIT_LABEL" description="COM_DHARMAFORM_FORM_PROTECT_SCORE_LIMIT_DESC" default="5" min="1" max="20" filter="integer" />
 			<field name="retention_days" type="number" label="COM_DHARMAFORM_FORM_RETENTION_DAYS_LABEL" description="COM_DHARMAFORM_FORM_RETENTION_DAYS_DESC" min="0" max="3650" filter="integer" hint="COM_DHARMAFORM_FORM_RETENTION_HINT" />
 		</fieldset>
 		<fieldset name="notify">

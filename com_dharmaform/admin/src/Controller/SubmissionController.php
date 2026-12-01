@@ -80,7 +80,7 @@ class SubmissionController extends BaseController
 
         $item = $this->getModel()->getItem($this->input->getInt('id'));
         $file = $item ? ($item->files[$this->input->getInt('n')] ?? null) : null;
-        $path = \is_array($file) ? FileUploader::resolve((string) ($file['path'] ?? '')) : null;
+        $path = \is_array($file) ? FileUploader::resolve((string) ($file['path'] ?? ''), $item->upload_directory) : null;
 
         if ($path === null || !is_file($path)) {
             throw new \RuntimeException(Text::_('COM_DHARMAFORM_SUBMISSION_FILE_MISSING'), 404);

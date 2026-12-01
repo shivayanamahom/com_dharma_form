@@ -76,9 +76,9 @@ final class Telegram extends CMSPlugin implements SubscriberInterface
         $text    = mb_substr(implode("\n", $message->lines((bool) (int) $settings->get('notify_telegram_details', 1))), 0, self::TEXT_MAX);
 
         foreach ($recipients as $chat) {
-            $deliveryId = $test ? 0 : $service->claim($message, 'telegram', $chat, $retry);
+            $claim = $test ? null : $service->claim($message, 'telegram', $chat, $retry);
 
-            if ($deliveryId === null) {
+            if (!$test && $claim === null) {
                 continue;
             }
 
@@ -90,13 +90,13 @@ final class Telegram extends CMSPlugin implements SubscriberInterface
                 $sent = true;
             } catch (\Throwable $e) {
                 $error = $e instanceof \RuntimeException && preg_match('~^telegram_[a-z0-9_]+$~', $e->getMessage()) ? $e->getMessage() : $e::class;
-                Log::add('Telegram delivery ' . $deliveryId . ' failed: ' . $error, Log::ERROR, 'com_dharmaform');
+                Log::add('Telegram delivery ' . ($claim['id'] ?? 0) . ' failed: ' . $error, Log::ERROR, 'com_dharmaform');
             }
 
             if ($test) {
                 SubmissionNotificationService::report($event, 'telegram:' . $chat, $sent ? 'ok' : $error);
             } else {
-                $service->finish($deliveryId, $sent, $error);
+                $service->finish($claim, $sent, $error);
             }
         }
     }

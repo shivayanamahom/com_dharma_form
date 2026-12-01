@@ -13,6 +13,8 @@ declare(strict_types=1);
 namespace Dharma\Component\DharmaForm\Administrator\Controller;
 
 use Dharma\Component\DharmaForm\Administrator\Notification\SubmissionNotificationService;
+use Dharma\Component\DharmaForm\Administrator\Field\MaxchatsField;
+use Dharma\Component\DharmaForm\Administrator\Field\TelegramchatsField;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\MVC\Controller\BaseController;
 use Joomla\CMS\Response\JsonResponse;
@@ -23,6 +25,26 @@ use Joomla\CMS\Session\Session;
 /** Пробная отправка уведомления по каналу (кнопка «Отправить тест» в настройках компонента). */
 class NotifyController extends BaseController
 {
+    public function chats(): void
+    {
+        $this->app->setHeader('Cache-Control', 'no-store', true);
+        if ($this->input->getMethod() !== 'POST' || !Session::checkToken('post')
+            || !$this->app->getIdentity()->authorise('core.admin', 'com_dharmaform')) {
+            echo new JsonResponse(null, Text::_('JINVALID_TOKEN_NOTICE'), true);
+            $this->app->close();
+        }
+
+        $result = match ($this->input->post->getCmd('channel', '')) {
+            'telegram' => TelegramchatsField::discoverSaved(),
+            'max' => MaxchatsField::discoverSaved(),
+            default => null,
+        };
+        echo $result === null
+            ? new JsonResponse(null, Text::_('JERROR_AN_ERROR_HAS_OCCURRED'), true)
+            : new JsonResponse($result);
+        $this->app->close();
+    }
+
     public function test(): void
     {
         $this->app->setHeader('Cache-Control', 'no-store', true);

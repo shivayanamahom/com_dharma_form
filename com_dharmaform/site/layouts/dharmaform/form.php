@@ -198,5 +198,6 @@ $accept = static function (string $raw): string {
     <?php echo HTMLHelper::_('form.token'); ?>
 
     <div class="dharmaform__alert" role="alert" hidden></div>
+    <?php if ($pow) : ?><noscript><p><?php echo $esc($t('COM_DHARMAFORM_FORM_JAVASCRIPT_REQUIRED', 'Включите JavaScript для отправки защищённой формы.')); ?></p></noscript><?php endif; ?>
     <button type="submit" class="dharmaform__submit<?php echo trim((string) $params['button_class']) !== '' ? ' ' . $esc(trim((string) $params['button_class'])) : ''; ?>"><?php echo $esc($submit); ?></button>
 </form>

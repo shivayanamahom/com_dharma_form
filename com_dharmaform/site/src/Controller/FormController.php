@@ -44,8 +44,8 @@ class FormController extends BaseController
     {
         $address = ClientIp::bucket(ClientIp::get($this->app->getInput()->server));
         try {
-            $allowed = RequestThrottle::allow('render:all', 600, 60)
-                && RequestThrottle::allow('render:ip:' . $address, 60, 60);
+            $allowed = RequestThrottle::allow('render:ip:' . $address, 60, 60)
+                && RequestThrottle::allow('render:all', 600, 60);
         } catch (\Throwable) {
             http_response_code(503);
             $this->json(false, Text::_('COM_DHARMAFORM_FORM_ERROR_TEMPORARY'));
@@ -56,7 +56,7 @@ class FormController extends BaseController
             $this->json(false, Text::_('COM_DHARMAFORM_FORM_ERROR_RATE'));
         }
 
-        $form = (new FormService())->byCode($this->app->getInput()->get->getString('code', ''));
+        $form = (new FormService())->byCode($this->app->getInput()->get->getString('code', ''), true);
 
         if (!$form) {
             $this->json(false, Text::_('COM_DHARMAFORM_FORM_NOT_FOUND'));
@@ -148,16 +148,25 @@ class FormController extends BaseController
             }
         }
 
-        if ($id > 0) {
-            SubmissionNotificationService::fromContainer()->notify($id);
-            SubmissionRetentionService::purgeIfDue();
+        if ($id > 0 && !SubmissionNotificationService::hasScheduledDelivery()) {
+            $this->deliverPending($id);
         }
 
         $safe = FormSanitizer::pageUrl($pageUrl);
-        $url  = $safe !== '' && Uri::isInternal($safe) ? $safe : Route::_('index.php', false);
+        $redirect = $ok ? (string) ($data['redirect'] ?? '') : '';
+        $url = $redirect !== '' ? $redirect : ($safe !== '' && Uri::isInternal($safe) ? $safe : Route::_('index.php', false));
         $this->setRedirect($url);
         $this->redirect();
         $this->app->close();
+    }
+
+    private function deliverPending(int $id): void
+    {
+        try {
+            SubmissionNotificationService::fromContainer()->deliverPending($id);
+        } catch (\Throwable $error) {
+            \Joomla\CMS\Log\Log::add('Queued notification ' . $id . ': ' . $error::class, \Joomla\CMS\Log\Log::ERROR, 'com_dharmaform');
+        }
     }
 
     /**
@@ -173,6 +182,7 @@ class FormController extends BaseController
 
         if ($id > 0) {
             ignore_user_abort(true);
+            $this->app->getSession()->close();
 
             while (ob_get_level() > 0) {
                 ob_end_flush();
@@ -180,12 +190,12 @@ class FormController extends BaseController
 
             if (\function_exists('fastcgi_finish_request')) {
                 fastcgi_finish_request();
-            } else {
-                flush();
+                $this->deliverPending($id);
+                SubmissionRetentionService::purgeIfDue();
+            } elseif (!SubmissionNotificationService::hasScheduledDelivery()) {
+                // Без рабочего планировщика сохраняем немедленную доставку.
+                $this->deliverPending($id);
             }
-
-            SubmissionNotificationService::fromContainer()->notify($id);
-            SubmissionRetentionService::purgeIfDue();
         }
 
         $this->app->close();

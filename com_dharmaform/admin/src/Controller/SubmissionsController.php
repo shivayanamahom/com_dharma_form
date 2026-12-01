@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace Dharma\Component\DharmaForm\Administrator\Controller;
 
 use Dharma\Component\DharmaForm\Administrator\Helper\VisitorMeta;
+use Dharma\Component\DharmaForm\Administrator\Forms\SubmissionFields;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\MVC\Controller\AdminController;
 use Joomla\CMS\Router\Route;
@@ -85,26 +86,38 @@ class SubmissionsController extends AdminController
         $db    = $model->getExportDatabase();
         $query = $model->getExportQuery();
 
-        $query->clear('select')->select($db->quoteName(['a.id', 'a.created', 'a.name', 'a.phone', 'a.email', 'a.message', 'a.fields', 'a.page_url', 'a.is_spam', 'a.spam_score', 'a.spam_reason', 'a.meta']))
+        $query->clear('select')->select($db->quoteName(['a.id', 'a.form_id', 'a.created', 'a.name', 'a.phone', 'a.email', 'a.message', 'a.fields', 'a.page_url', 'a.is_spam', 'a.spam_score', 'a.spam_reason', 'a.meta']))
             ->select($db->quoteName('f.title', 'form_title'));
 
         $decode = static fn (mixed $json): array => \is_string($json) && $json !== '' ? (json_decode($json, true) ?: []) : [];
-        $extra  = static function (object $row) use ($decode): array {
-            $known = [(string) $row->name, (string) $row->phone, (string) $row->email, (string) $row->message];
+        $extra = static function (object $row) use ($decode): array {
+            $fields = [];
+            foreach (SubmissionFields::read($decode($row->fields)) as $key => $field) {
+                if (!$field['primary']) {
+                    $fields[$row->form_id . ':' . $key] = $field;
+                }
+            }
 
-            return array_filter($decode($row->fields), static fn ($v, $k): bool => \is_scalar($v) && !\in_array((string) $v, $known, true), ARRAY_FILTER_USE_BOTH);
+            return $fields;
         };
 
-        // Первый проход: набор колонок по подписям полей.
+        // Ключ колонки стабилен даже при повторяющихся подписях.
         $labels = [];
-
+        $usedLabels = [];
         foreach ($db->setQuery($query)->getIterator() as $row) {
-            foreach (array_keys($extra($row)) as $label) {
-                $labels[(string) $label] = true;
+            foreach ($extra($row) as $key => $field) {
+                if (isset($labels[$key])) {
+                    continue;
+                }
+                $label = $field['label'];
+                $suffix = 2;
+                while (isset($usedLabels[$label])) {
+                    $label = $field['label'] . ' (' . $suffix++ . ')';
+                }
+                $labels[$key] = $label;
+                $usedLabels[$label] = true;
             }
         }
-
-        $labels = array_keys($labels);
 
         $this->app->clearHeaders();
         $this->app->setHeader('Content-Type', 'text/csv; charset=utf-8', true);
@@ -135,8 +148,8 @@ class SubmissionsController extends AdminController
             $values = $extra($row);
             $line   = [(int) $row->id, $row->created, $cell((string) $row->form_title), $cell($row->name), $cell($row->phone), $cell($row->email), $cell($row->message)];
 
-            foreach ($labels as $label) {
-                $line[] = $cell($values[$label] ?? '');
+            foreach (array_keys($labels) as $key) {
+                $line[] = $cell($values[$key]['value'] ?? '');
             }
 
             $line[] = $cell($row->page_url);

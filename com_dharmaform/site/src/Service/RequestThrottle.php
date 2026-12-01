@@ -22,6 +22,8 @@ final class RequestThrottle
 
         if (random_int(1, 100) === 1) {
             $db->setQuery("DELETE FROM $table WHERE window_start < " . ($now - 7200) . ' LIMIT 1000')->execute();
+            $db->setQuery('DELETE FROM ' . $db->quoteName('#__dharmaform_nonces') . ' WHERE created < '
+                . $db->quote(gmdate('Y-m-d H:i:s', $now - 10800)) . ' LIMIT 1000')->execute();
         }
 
         $db->setQuery("INSERT IGNORE INTO $table (scope_hash, window_start, hits) VALUES ($key, $window, 0)")->execute();

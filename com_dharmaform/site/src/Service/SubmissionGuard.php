@@ -122,11 +122,11 @@ final class SubmissionGuard
         [$time] = explode('.', (string) ($data['stamp'] ?? ''), 2);
         $age = time() - (int) $time;
         if ($age < (int) ($params['protect_min_seconds'] ?? 0)) {
-            $add('too_fast', 3);
+            $add('too_fast', 1);
         }
 
         if (!empty($params['protect_behavior']) && !self::humanSeen((string) ($data['dfh'] ?? ''))) {
-            $add('behavior', 3);
+            $add('behavior', 1);
         }
 
         if (!empty($params['protect_links']) && preg_match_all('~https?://|www\.|[a-z0-9-]+\.(?:ru|com|net|org|info|biz|xyz|top|site|online)\b~iu', $text) >= 1) {
@@ -145,7 +145,7 @@ final class SubmissionGuard
         }
 
         if (!empty($params['protect_scripts']) && preg_match('~[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Arabic}\p{Hebrew}\p{Thai}\p{Devanagari}]~u', $text)) {
-            $add('script', 3);
+            $add('script', 2);
         }
 
         if (!empty($params['protect_gibberish']) && self::gibberish($text)) {
@@ -159,9 +159,6 @@ final class SubmissionGuard
                 $add('disposable', 3);
             }
 
-            if (!empty($params['protect_mx']) && !self::hasMx($domain)) {
-                $add('mx', 2);
-            }
         }
 
         if (!empty($extra['rate_hit'])) {
@@ -208,16 +205,11 @@ final class SubmissionGuard
      * Одноразовый номер метки: повторная отправка с той же меткой (повтор запроса ботом, параллельные запросы) отклоняется.
      * Занять номер — одна вставка в таблицу с уникальным ключом: двое одновременно его не займут.
      */
-    public static function consumeStamp(string $stamp): bool
+    public static function consumeStamp(string $stamp, \Joomla\Database\DatabaseInterface $db): bool
     {
         $nonce = explode('.', $stamp, 3)[1] ?? '';
         if (!preg_match('~^[a-f0-9]{12}$~', $nonce)) {
             return false;
-        }
-
-        $db = Factory::getContainer()->get(\Joomla\Database\DatabaseInterface::class);
-        if (random_int(1, 50) === 1) {
-            $db->setQuery('DELETE FROM ' . $db->quoteName('#__dharmaform_nonces') . ' WHERE created < ' . $db->quote(Factory::getDate('-3 hours')->toSql()))->execute();
         }
 
         $now = Factory::getDate();
@@ -259,13 +251,13 @@ final class SubmissionGuard
         return \in_array($domain, $list, true);
     }
 
-    private static function hasMx(string $domain): bool
+    public static function hasMx(string $domain): bool
     {
         if (!\function_exists('checkdnsrr') || !preg_match('~^[a-z0-9.-]+$~', $domain)) {
             return true;
         }
 
-        return @checkdnsrr($domain . '.', 'MX') || @checkdnsrr($domain . '.', 'A');
+        return @checkdnsrr($domain . '.', 'MX') || @checkdnsrr($domain . '.', 'A') || @checkdnsrr($domain . '.', 'AAAA');
     }
 
     /** Адрес входит в список: по одному в строке, точный или сеть (`10.0.0.0/8`, `2001:db8::/32`). */

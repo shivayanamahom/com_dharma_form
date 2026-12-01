@@ -13,8 +13,7 @@ declare(strict_types=1);
 namespace Dharma\Component\DharmaForm\Administrator\Field;
 
 use Joomla\CMS\Component\ComponentHelper;
-use Joomla\CMS\Form\Field\ListField;
-use Joomla\CMS\HTML\HTMLHelper;
+use Joomla\CMS\Language\Text;
 use Dharma\Component\DharmaForm\Administrator\Service\Http;
 
 \defined('_JEXEC') or die;
@@ -25,35 +24,27 @@ use Dharma\Component\DharmaForm\Administrator\Service\Http;
  * `GET /updates` (работает, пока у бота нет подписки-вебхука). Номер чата или `user:номер` можно ввести вручную.
  * Токен и ответ сервера в форму и журнал не попадают.
  */
-class MaxchatsField extends ListField
+class MaxchatsField extends NotificationChatsField
 {
     protected $type = 'Maxchats';
+
+    protected const CHANNEL = 'max';
 
     private const API = 'https://platform-api2.max.ru';
 
     /** @var array<string, array<string, string>> */
     private static array $cache = [];
 
-    protected function getOptions(): array
+    public static function discoverSaved(): array
     {
-        $options = parent::getOptions();
-        $params  = ComponentHelper::getParams('com_dharmaform');
-        $token   = trim((string) $params->get('notify_max_token', ''));
-        $chats   = $token !== '' ? self::discover($token, trim((string) $params->get('notify_max_ca', ''))) : [];
-
-        foreach ((array) $this->value as $saved) {
-            $saved = trim((string) $saved);
-
-            if ($saved !== '' && !isset($chats[$saved]) && preg_match('~^(?:user:)?-?\d{1,20}$~i', $saved)) {
-                $chats[$saved] = $saved;
-            }
+        $params = ComponentHelper::getParams('com_dharmaform');
+        $token = trim((string) $params->get('notify_max_token', ''));
+        if ($token === '') {
+            return ['chats' => [], 'message' => Text::_('COM_DHARMAFORM_TEST_NO_TOKEN')];
         }
+        $chats = self::discover($token, trim((string) $params->get('notify_max_ca', '')));
 
-        foreach ($chats as $id => $title) {
-            $options[] = HTMLHelper::_('select.option', $id, $title);
-        }
-
-        return $options;
+        return ['chats' => $chats, 'message' => $chats ? '' : Text::_('COM_DHARMAFORM_CHATS_NOTE_EMPTY')];
     }
 
     /** @return array<string, string> номер чата => название */

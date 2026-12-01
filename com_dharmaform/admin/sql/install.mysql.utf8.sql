@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS `#__dharmaform_submissions` (
   `message` mediumtext,
   `fields` mediumtext,
   `files` mediumtext,
+  `upload_directory` text NULL,
   `page_url` varchar(500) NOT NULL DEFAULT '',
   `utm` text,
   `meta` text,
@@ -35,12 +36,15 @@ CREATE TABLE IF NOT EXISTS `#__dharmaform_submissions` (
   `state` tinyint NOT NULL DEFAULT 1,
   `created` datetime NOT NULL,
   `purge_after` date DEFAULT NULL,
+  `notify_after` datetime DEFAULT NULL,
+  `mx_pending` tinyint unsigned NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`),
   KEY `idx_form` (`form_id`, `created`),
   KEY `idx_ip` (`ip_hash`, `created`),
   KEY `idx_created` (`created`),
   KEY `idx_flags` (`is_spam`, `is_read`),
-  KEY `idx_purge` (`purge_after`)
+  KEY `idx_purge` (`purge_after`),
+  KEY `idx_notify_after` (`notify_after`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 DEFAULT COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `#__dharmaform_deliveries` (
@@ -52,6 +56,7 @@ CREATE TABLE IF NOT EXISTS `#__dharmaform_deliveries` (
   `state` tinyint NOT NULL DEFAULT 0,
   `attempts` tinyint unsigned NOT NULL DEFAULT 0,
   `claim_key` char(32) NOT NULL DEFAULT '',
+  `claimed_at` datetime DEFAULT NULL,
   `error_code` varchar(100) NOT NULL DEFAULT '',
   `sent` datetime DEFAULT NULL,
   `next_try` datetime DEFAULT NULL,

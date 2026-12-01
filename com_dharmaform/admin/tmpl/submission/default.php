@@ -16,12 +16,12 @@ use Dharma\Component\DharmaForm\Administrator\Helper\SpamReasons;
 use Joomla\CMS\HTML\HTMLHelper;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\Router\Route;
+use Dharma\Component\DharmaForm\Administrator\Forms\SubmissionFields;
 
 /** @var \Dharma\Component\DharmaForm\Administrator\View\Submission\HtmlView $this */
 $item  = $this->item;
 $esc   = fn (mixed $v): string => $this->escape((string) $v);
 $bytes = static fn (int $n): string => $n >= 1048576 ? round($n / 1048576, 1) . ' MB' : max(1, (int) round($n / 1024)) . ' KB';
-$known = [(string) $item->name, (string) $item->phone, (string) $item->email, (string) $item->message];
 $state = [0 => 'COM_DHARMAFORM_DELIVERY_PENDING', 1 => 'COM_DHARMAFORM_DELIVERY_SENT', 2 => 'COM_DHARMAFORM_DELIVERY_FAILED'];
 ?>
 <form action="<?php echo Route::_('index.php?option=com_dharmaform&view=submission&id=' . (int) $item->id); ?>" method="post" name="adminForm" id="adminForm">
@@ -43,10 +43,8 @@ $state = [0 => 'COM_DHARMAFORM_DELIVERY_PENDING', 1 => 'COM_DHARMAFORM_DELIVERY_
                                 <tr><th scope="row"><?php echo Text::_($label); ?></th><td><?php echo $esc($item->$key); ?></td></tr>
                             <?php endif; ?>
                         <?php endforeach; ?>
-                        <?php foreach ($item->fields as $label => $value) : ?>
-                            <?php if (\is_scalar($value) && !\in_array((string) $value, $known, true)) : ?>
-                                <tr><th scope="row"><?php echo $esc($label); ?></th><td><?php echo nl2br($esc($value)); ?></td></tr>
-                            <?php endif; ?>
+                        <?php foreach (SubmissionFields::values($item->fields, false) as $label => $value) : ?>
+                            <tr><th scope="row"><?php echo $esc($label); ?></th><td><?php echo nl2br($esc($value)); ?></td></tr>
                         <?php endforeach; ?>
                         <?php if (trim((string) $item->message) !== '') : ?>
                             <tr><th scope="row"><?php echo Text::_('COM_DHARMAFORM_CSV_MESSAGE'); ?></th><td><?php echo nl2br($esc($item->message)); ?></td></tr>

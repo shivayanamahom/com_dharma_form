@@ -52,7 +52,7 @@ final class SubmissionRetentionService
     }
 
     /**
-     * Просроченные заявки: у которых вышел `purge_after`, без него — старше общего срока хранения из настроек, спам — старше
+     * Просроченные заявки: у которых вышел `purge_after`. Спам — старше
      * срока хранения спама. Срок 0 в настройках — не удалять.
      *
      * @return int сколько удалено
@@ -62,15 +62,11 @@ final class SubmissionRetentionService
         $db       = $this->db;
         $params   = ComponentHelper::getParams('com_dharmaform');
         $today    = Factory::getDate()->format('Y-m-d');
-        $days     = max(0, (int) $params->get('retention_days', 365));
         $spamDays = max(0, (int) $params->get('retention_spam_days', 30));
         $total    = 0;
 
-        $or = [$db->quoteName('purge_after') . ' < ' . $db->quote($today)];
-
-        if ($days > 0) {
-            $or[] = '(' . $db->quoteName('purge_after') . ' IS NULL AND ' . $db->quoteName('created') . ' < ' . $db->quote(Factory::getDate('-' . $days . ' days')->toSql()) . ')';
-        }
+        // NULL означает бессрочное хранение. Для новых заявок наследуемый срок вычислен при записи.
+        $or = [$db->quoteName('purge_after') . ' <= ' . $db->quote($today)];
 
         if ($spamDays > 0) {
             $or[] = '(' . $db->quoteName('is_spam') . ' = 1 AND ' . $db->quoteName('created') . ' < ' . $db->quote(Factory::getDate('-' . $spamDays . ' days')->toSql()) . ')';
@@ -105,13 +101,13 @@ final class SubmissionRetentionService
         }
 
         $db   = $this->db;
-        $rows = $db->setQuery($db->createQuery()->select($db->quoteName(['id', 'files']))->from($db->quoteName('#__dharmaform_submissions'))->whereIn($db->quoteName('id'), $ids))->loadObjectList() ?: [];
+        $rows = $db->setQuery($db->createQuery()->select($db->quoteName(['id', 'files', 'upload_directory']))->from($db->quoteName('#__dharmaform_submissions'))->whereIn($db->quoteName('id'), $ids))->loadObjectList() ?: [];
 
         foreach ($rows as $row) {
             $files = \is_string($row->files) && $row->files !== '' ? json_decode($row->files, true) : [];
 
             if (\is_array($files) && $files) {
-                FileUploader::deleteFiles($files);
+                FileUploader::deleteFiles($files, $row->upload_directory);
             }
         }
 

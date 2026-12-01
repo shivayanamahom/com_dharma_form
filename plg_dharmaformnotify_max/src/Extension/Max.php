@@ -81,9 +81,9 @@ final class Max extends CMSPlugin implements SubscriberInterface
         $ca      = trim((string) $settings->get('notify_max_ca', ''));
 
         foreach ($recipients as $recipient) {
-            $deliveryId = $test ? 0 : $service->claim($message, 'max', $recipient, $retry);
+            $claim = $test ? null : $service->claim($message, 'max', $recipient, $retry);
 
-            if ($deliveryId === null) {
+            if (!$test && $claim === null) {
                 continue;
             }
 
@@ -95,13 +95,13 @@ final class Max extends CMSPlugin implements SubscriberInterface
                 $sent = true;
             } catch (\Throwable $e) {
                 $error = $e instanceof \RuntimeException && preg_match('~^max_[a-z0-9_]+$~', $e->getMessage()) ? $e->getMessage() : $e::class;
-                Log::add('MAX delivery ' . $deliveryId . ' failed: ' . $error, Log::ERROR, 'com_dharmaform');
+                Log::add('MAX delivery ' . ($claim['id'] ?? 0) . ' failed: ' . $error, Log::ERROR, 'com_dharmaform');
             }
 
             if ($test) {
                 SubmissionNotificationService::report($event, 'max:' . $recipient, $sent ? 'ok' : $error);
             } else {
-                $service->finish($deliveryId, $sent, $error);
+                $service->finish($claim, $sent, $error);
             }
 
             // Не больше двух сообщений в секунду в один диалог, чат или канал.

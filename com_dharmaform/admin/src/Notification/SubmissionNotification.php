@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace Dharma\Component\DharmaForm\Administrator\Notification;
 
 use Dharma\Component\DharmaForm\Administrator\Forms\FormSanitizer;
+use Dharma\Component\DharmaForm\Administrator\Forms\SubmissionFields;
 use Dharma\Component\DharmaForm\Administrator\Helper\VisitorMeta;
 
 \defined('_JEXEC') or die;
@@ -23,6 +24,8 @@ use Dharma\Component\DharmaForm\Administrator\Helper\VisitorMeta;
  */
 final class SubmissionNotification
 {
+    public readonly array $fields;
+
     /**
      * @param array<string, mixed>  $submission поля заявки (`id`, `name`, `phone`, `email`, `message`, `page_url`, `created`, `is_spam`)
      * @param array<string, string> $fields     присланные значения: подпись => значение
@@ -33,13 +36,17 @@ final class SubmissionNotification
     public function __construct(
         public readonly int $submissionId,
         public readonly array $submission,
-        public readonly array $fields,
+        array $fields,
         public readonly array $files,
         public readonly array $form,
         public readonly array $utm,
         public readonly string $adminUrl,
     ) {
+        $this->rawFields = $fields;
+        $this->fields = SubmissionFields::values($fields);
     }
+
+    private readonly array $rawFields;
 
     /** Подставить в шаблон темы метки {id}, {name}, {phone}, {email}, {form}. */
     public function subject(string $template): string
@@ -65,21 +72,7 @@ final class SubmissionNotification
     /** Значения полей формы, которых нет в имени, телефоне, почте и сообщении (они выводятся отдельно). @return array<string, string> */
     private function extra(): array
     {
-        $known = [];
-
-        foreach (['name', 'phone', 'email', 'message'] as $key) {
-            $known[] = (string) ($this->submission[$key] ?? '');
-        }
-
-        $out = [];
-
-        foreach ($this->fields as $label => $value) {
-            if (!\in_array($value, $known, true)) {
-                $out[(string) $label] = (string) $value;
-            }
-        }
-
-        return $out;
+        return SubmissionFields::values($this->rawFields, false);
     }
 
     /** Имена файлов отдельной строкой нужны, только если среди значений полей их ещё нет. */

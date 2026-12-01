@@ -218,15 +218,17 @@
         const stamp = form.elements.stamp;
         const out = form.elements.pow;
         if (!stamp || !out) { return null; }
+        const challenge = stamp.value;
         const bits = Math.min(24, Math.max(8, +form.dataset.dharmaPow || 14));
         const state = { done: false };
         state.promise = new Promise((resolve) => {
-            const finish = (n) => { out.value = String(n); state.done = true; resolve(); };
+            const finish = (n) => { if (stamp.value === challenge) { out.value = String(n); } state.done = true; resolve(); };
             const inline = () => {
                 const step = core();
                 let n = 0;
                 const tick = () => {
-                    const r = step(stamp.value, bits, n, n + 4000);
+                    if (stamp.value !== challenge) { resolve(); return; }
+                    const r = step(challenge, bits, n, n + 4000);
                     if (r >= 0) { finish(r); } else { n += 4000; setTimeout(tick, 0); }
                 };
                 tick();
@@ -238,7 +240,7 @@
                     const end = () => { w.terminate(); URL.revokeObjectURL(url); };
                     w.onmessage = (e) => { end(); finish(e.data); };
                     w.onerror = () => { end(); inline(); };
-                    w.postMessage([stamp.value, bits]);
+                    w.postMessage([challenge, bits]);
                 } catch (e) { inline(); }
             };
             if (window.requestIdleCallback) { requestIdleCallback(run, { timeout: 300 }); } else { setTimeout(run, 0); }
@@ -295,32 +297,58 @@
         if (a) { a.textContent = text; a.hidden = false; }
     };
 
-    /* Форма на странице могла попасть в кэш страницы (токен, метка и ловушка чужие): перед работой берём свежие. Окно подгружается уже свежим. */
-    const refresh = (form) => {
-        if (!form.hasAttribute('data-dharma-refresh') || !form.dataset.dharmaformRoot) { return Promise.resolve(); }
-        return getJson(renderUrl(form.dataset.dharmaformRoot)).then((json) => {
-            if (!json.success) { return; }
-            const fresh = q(new DOMParser().parseFromString(json.data.html, 'text/html'), 'form.dharmaform');
-            if (!fresh) { return; }
-            if (form.elements.stamp && fresh.elements.stamp) { form.elements.stamp.value = fresh.elements.stamp.value; }
-            const trap = qa(form, 'input[name^="hp_"]')[0];
-            const newTrap = qa(fresh, 'input[name^="hp_"]')[0];
-            if (trap && newTrap) { trap.name = newTrap.name; }
-            const token = qa(form, 'input[type="hidden"]').find((i) => /^[0-9a-f]{32}$/.test(i.name));
-            const newToken = qa(fresh, 'input[type="hidden"]').find((i) => /^[0-9a-f]{32}$/.test(i.name));
-            if (token && newToken) { token.name = newToken.name; }
-            if (fresh.dataset.dharmaPow) { form.dataset.dharmaPow = fresh.dataset.dharmaPow; }
-        }).catch(() => {});
+    /* Обновляем только защитные поля. Введённые значения и выбранные файлы остаются в форме. */
+    const refresh = async (form) => {
+        const json = await getJson(renderUrl(form.dataset.dharmaformRoot));
+        const fresh = json.success && q(new DOMParser().parseFromString(json.data.html, 'text/html'), 'form.dharmaform');
+        if (!fresh || !fresh.elements.stamp || !form.elements.stamp) {
+            throw new Error(json.message || S.load_error);
+        }
+
+        const token = qa(form, 'input[type="hidden"]').find((i) => /^[0-9a-f]{32}$/.test(i.name));
+        const newToken = qa(fresh, 'input[type="hidden"]').find((i) => /^[0-9a-f]{32}$/.test(i.name));
+        if (!token || !newToken) { throw new Error(S.load_error); }
+        token.name = newToken.name;
+        token.value = newToken.value;
+        form.elements.stamp.value = fresh.elements.stamp.value;
+        const trap = q(form, 'input[name^="hp_"]');
+        const newTrap = q(fresh, 'input[name^="hp_"]');
+        if (trap && newTrap) { trap.name = newTrap.name; }
+
+        if (fresh.elements.pow) {
+            if (!form.elements.pow) { form.appendChild(fresh.elements.pow.cloneNode()); }
+            form.elements.pow.value = '';
+            form.dataset.dharmaPow = fresh.dataset.dharmaPow;
+        } else {
+            if (form.elements.pow) { form.elements.pow.remove(); }
+            delete form.dataset.dharmaPow;
+        }
     };
 
     function initForm(form, modal) {
         if (form.dataset.dformReady) { return; }
         form.dataset.dformReady = '1';
         let pow = null;
-        const ready = refresh(form);
-        // Доказательство работы считается, когда посетитель начал заполнять форму (к отправке оно уже готово), а не при каждой загрузке страницы.
-        const ensurePow = () => { if (!pow && form.dataset.dharmaPow) { pow = startPow(form); } return pow; };
-        ['focusin', 'pointerdown', 'touchstart', 'keydown'].forEach((ev) => form.addEventListener(ev, () => { ready.then(ensurePow); }, { once: true, passive: true }));
+        let pending = null;
+        let needsRefresh = form.hasAttribute('data-dharma-refresh');
+        let busy = false;
+
+        const prepare = () => {
+            if (pending) { return pending; }
+            const stampTime = Number((form.elements.stamp?.value || '').split('.')[0]);
+            if (needsRefresh || Date.now() / 1000 - stampTime > 6900) {
+                pending = refresh(form).then(() => { needsRefresh = false; pow = null; })
+                    .finally(() => { pending = null; });
+                return pending;
+            }
+            return Promise.resolve();
+        };
+        const ensurePow = () => {
+            if (!pow && form.dataset.dharmaPow) { pow = startPow(form); }
+            return pow;
+        };
+        const warmUp = () => { prepare().then(ensurePow).catch(() => { needsRefresh = true; }); };
+        ['focusin', 'pointerdown', 'touchstart', 'keydown'].forEach((ev) => form.addEventListener(ev, warmUp, { once: true, passive: true }));
         const stampHuman = watchHuman(form);
         qa(form, '[data-dharma-mask]').forEach(initMask);
         qa(form, '[data-dharma-file]').forEach((w) => initFile(w, form));
@@ -350,6 +378,7 @@
 
         form.addEventListener('submit', (e) => {
             e.preventDefault();
+            if (busy) { return; }
             const a = q(form, '.dharmaform__alert');
             if (a) { a.hidden = true; }
             if (!validate(form)) {
@@ -358,30 +387,44 @@
                 return;
             }
             const btn = q(form, 'button[type=submit]');
+            busy = true;
             if (btn) { btn.disabled = true; }
-            const send = () => {
+            prepare().then(async () => {
+                const p = ensurePow();
+                if (p && !p.done) {
+                    let timer;
+                    try {
+                        await Promise.race([p.promise, new Promise((_, reject) => {
+                            timer = setTimeout(() => reject(new Error(S.send_error)), 15000);
+                        })]);
+                    } finally {
+                        clearTimeout(timer);
+                    }
+                }
                 stampHuman();
                 const u = new URL(form.action, location.href);
                 u.searchParams.set('format', 'json');
-                fetch(u.toString(), { method: 'POST', body: new FormData(form), headers: { Accept: 'application/json' }, credentials: 'same-origin' })
-                    .then((r) => r.json())
-                    .then((json) => {
-                        if (json.success) { thanks(form, modal, json.data); return; }
-                        const errors = (json.data && json.data.errors) || {};
-                        let shown = false;
-                        Object.keys(errors).forEach((name) => {
-                            const box = q(form, '[data-dharma-field="' + name + '"]');
-                            if (!box) { return; }
-                            setError(box, 'empty');
-                            errBox(box).textContent = errors[name];
-                            shown = true;
-                        });
-                        if (!shown || json.message) { alertText(form, json.message || S.send_error || ''); }
-                        if (btn) { btn.disabled = false; }
-                    })
-                    .catch(() => { alertText(form, S.send_error || ''); if (btn) { btn.disabled = false; } });
-            };
-            ready.then(() => { const p = ensurePow(); return p && !p.done ? Promise.race([p.promise, new Promise((r) => setTimeout(r, 15000))]) : null; }).then(send);
+                const response = await fetch(u, { method: 'POST', body: new FormData(form), headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+                const json = await response.json();
+                if (json.success) { thanks(form, modal, json.data); return; }
+                const errors = (json.data && json.data.errors) || {};
+                needsRefresh = Object.keys(errors).length === 0;
+                let shown = false;
+                Object.keys(errors).forEach((name) => {
+                    const box = q(form, '[data-dharma-field="' + CSS.escape(name) + '"]');
+                    if (!box) { return; }
+                    setError(box, 'empty');
+                    errBox(box).textContent = errors[name];
+                    shown = true;
+                });
+                if (!shown || json.message) { alertText(form, json.message || S.send_error || ''); }
+            }).catch((error) => {
+                needsRefresh = true;
+                alertText(form, error.message || S.send_error || '');
+            }).finally(() => {
+                busy = false;
+                if (btn) { btn.disabled = false; }
+            });
         });
     }
 

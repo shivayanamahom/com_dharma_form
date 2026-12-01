@@ -79,9 +79,9 @@ final class Email extends CMSPlugin implements SubscriberInterface
         $html     = $message->html((string) (Factory::getApplication()->get('sitename') ?: 'Сайт'));
 
         foreach ($recipients as $email) {
-            $deliveryId = $test ? 0 : $service->claim($message, 'email', $email, $retry);
+            $claim = $test ? null : $service->claim($message, 'email', $email, $retry);
 
-            if ($deliveryId === null) {
+            if (!$test && $claim === null) {
                 continue;
             }
 
@@ -113,13 +113,13 @@ final class Email extends CMSPlugin implements SubscriberInterface
                 $sent = true;
             } catch (\Throwable $e) {
                 $error = $e::class;
-                Log::add('Email delivery ' . $deliveryId . ' failed: ' . $error, Log::ERROR, 'com_dharmaform');
+                Log::add('Email delivery ' . ($claim['id'] ?? 0) . ' failed: ' . $error, Log::ERROR, 'com_dharmaform');
             }
 
             if ($test) {
                 SubmissionNotificationService::report($event, 'email:' . $email, $sent ? 'ok' : $error);
             } else {
-                $service->finish($deliveryId, $sent, $error);
+                $service->finish($claim, $sent, $error);
             }
         }
     }

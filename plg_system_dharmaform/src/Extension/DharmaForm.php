@@ -33,7 +33,7 @@ final class DharmaForm extends CMSPlugin implements SubscriberInterface
 
     public static function getSubscribedEvents(): array
     {
-        return ['onBeforeCompileHead' => 'onBeforeCompileHead', 'onContentPrepare' => 'onContentPrepare'];
+        return ['onBeforeCompileHead' => 'onBeforeCompileHead', 'onContentPrepare' => 'onContentPrepare', 'onAfterRender' => 'onAfterRender'];
     }
 
     public function onBeforeCompileHead(Event $event): void
@@ -57,8 +57,18 @@ final class DharmaForm extends CMSPlugin implements SubscriberInterface
 
         $service = new FormService();
 
-        if ($service->triggers() || $service->autoPopups(FormAssets::currentPath())) {
+        $hasInline = $service->hasInlineForms()
+            && ((int) $app->get('caching', 0) > 0 || \Joomla\CMS\Plugin\PluginHelper::isEnabled('system', 'cache'));
+        if ($hasInline || $service->triggers() || $service->autoPopups(FormAssets::currentPath())) {
             FormAssets::enable();
+        }
+    }
+
+    public function onAfterRender(Event $event): void
+    {
+        $app = $this->getApplication();
+        if ($app->isClient('site') && $app->getDocument() instanceof HtmlDocument && str_contains($app->getBody(), 'data-dharmaform-root=')) {
+            $app->setHeader('Cache-Control', 'private, no-store', true);
         }
     }
 
@@ -74,8 +84,8 @@ final class DharmaForm extends CMSPlugin implements SubscriberInterface
             return;
         }
 
-        $item->text = (string) preg_replace_callback('~\{dharmaform\s+([A-Za-z0-9._-]+)(?:\s+text="([^"]*)")?\s*\}~', static function (array $m): string {
-            $form = (new FormService())->byCode($m[1]);
+        $item->text = (string) preg_replace_callback('~\{dharmaform\s+([A-Za-z0-9._-]+)(?:\s+text=(?:"([^"]*)"|&quot;(.*?)&quot;))?\s*\}~', static function (array $m): string {
+            $form = (new FormService())->byCode($m[1], true);
 
             if ($form === null) {
                 return '';
@@ -83,7 +93,9 @@ final class DharmaForm extends CMSPlugin implements SubscriberInterface
 
             // Всплывающая форма в месте шорткода — кнопка, которая её открывает; обычная — сама форма.
             if ($form['params']['display'] === 'popup') {
-                return FormButton::render($m[1], ($m[2] ?? '') !== '' ? $m[2] : (string) $form['title']);
+                $label = html_entity_decode(($m[2] ?? '') !== '' ? $m[2] : ($m[3] ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+
+                return FormButton::render($m[1], $label !== '' ? $label : (string) $form['title']);
             }
 
             FormAssets::enable(true);

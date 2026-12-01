@@ -286,6 +286,6 @@
     window.DharmaForm = { open: (code, trigger, ctx) => open(code, trigger || null, 'class', ctx || ''), init: (form) => loadUI().then((ui) => ui.init(form, null)) };
 
     const inline = qa(document, 'form.dharmaform');
-    if (inline.length) { loadUI().then((ui) => inline.forEach((form) => ui.init(form, null))).catch(() => {}); }
+    if (inline.length) { Promise.all([loadUI(), loadCss()]).then(([ui]) => inline.forEach((form) => ui.init(form, null))).catch(() => {}); }
     initAuto();
 })();

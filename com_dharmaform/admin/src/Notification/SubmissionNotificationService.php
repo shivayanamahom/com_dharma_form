@@ -15,6 +15,7 @@ namespace Dharma\Component\DharmaForm\Administrator\Notification;
 use Dharma\Component\DharmaForm\Administrator\Forms\FormConfig;
 use Dharma\Component\DharmaForm\Administrator\Service\SiteUrl;
 use Dharma\Component\DharmaForm\Site\Service\FileUploader;
+use Dharma\Component\DharmaForm\Site\Service\SubmissionGuard;
 use Joomla\CMS\Component\ComponentHelper;
 use Joomla\CMS\Factory;
 use Joomla\CMS\Log\Log;
@@ -58,22 +59,88 @@ final class SubmissionNotificationService
     /**
      * Разослать заявку по каналам. Заявки-спам рассылаются, только если это разрешено настройкой `notify_spam`.
      */
-    public function notify(int $submissionId, bool $retry = false): void
+    /** Если администратор настроил задачу, HTTP-запрос может оставить доставку ей. */
+    public static function hasScheduledDelivery(): bool
+    {
+        if (!ComponentHelper::isEnabled('com_scheduler') || !PluginHelper::isEnabled('task', 'dharmaform')) {
+            return false;
+        }
+
+        try {
+            $db = Factory::getContainer()->get(DatabaseInterface::class);
+            $query = $db->createQuery()->select('id')->from($db->quoteName('#__scheduler_tasks'))
+                ->where('type = ' . $db->quote('dharmaform.notify.retry'))->where('state = 1')->setLimit(1);
+
+            return (bool) $db->setQuery($query)->loadResult();
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /** Первая отправка берёт сохранённое задание. При сбое задача станет доступна снова. */
+    public function deliverPending(int $submissionId): bool
+    {
+        $db = $this->db;
+        $now = Factory::getDate()->toSql();
+        $lease = Factory::getDate('+' . self::STALE_MINUTES . ' minutes')->toSql();
+        $table = $db->quoteName('#__dharmaform_submissions');
+        $db->setQuery('UPDATE ' . $table . ' SET notify_after = ' . $db->quote($lease)
+            . ' WHERE id = ' . $submissionId . ' AND notify_after <= ' . $db->quote($now))->execute();
+        if ($db->getAffectedRows() !== 1) {
+            return false;
+        }
+
+        try {
+            $this->checkMailDomain($submissionId);
+        } catch (\Throwable $error) {
+            Log::add('Submission mail domain check ' . $submissionId . ': ' . $error::class, Log::ERROR, 'com_dharmaform');
+
+            return false;
+        }
+        if (!$this->notify($submissionId)) {
+            return false;
+        }
+
+        $db->setQuery('UPDATE ' . $table . ' SET notify_after = NULL WHERE id = ' . $submissionId
+            . ' AND notify_after = ' . $db->quote($lease))->execute();
+
+        return true;
+    }
+
+    /** DNS проверяется доставщиком, прежде чем передать заявку каналам. */
+    private function checkMailDomain(int $submissionId): void
+    {
+        $db = $this->db;
+        $table = $db->quoteName('#__dharmaform_submissions');
+        $row = $db->setQuery('SELECT email, is_spam, spam_score, spam_reason, mx_pending FROM ' . $table
+            . ' WHERE id = ' . $submissionId . ' AND mx_pending > 0')->loadObject();
+        if (!$row) {
+            return;
+        }
+
+        $domain = substr((string) $row->email, strrpos((string) $row->email, '@') + 1);
+        $query = $db->createQuery()->update($table)->set('mx_pending = 0')
+            ->where('id = ' . $submissionId)->where('mx_pending > 0');
+        if (!SubmissionGuard::hasMx($domain)) {
+            $score = min(255, (int) $row->spam_score + 2);
+            $reason = trim((string) $row->spam_reason . ',mx', ',');
+            $query->set('spam_score = ' . $score)->set('spam_reason = ' . $db->quote(substr($reason, 0, 255)));
+            if ($score >= (int) $row->mx_pending) {
+                $query->set('is_spam = 1');
+            }
+        }
+        $db->setQuery($query)->execute();
+    }
+
+    private function notify(int $submissionId, bool $retry = false): bool
     {
         try {
             $settings     = clone ComponentHelper::getParams('com_dharmaform');
             $notification = $this->build($submissionId);
 
-            if ($notification === null) {
-                return;
-            }
-
-            if (!empty($notification->submission['is_spam']) && !$settings->get('notify_spam', 0)) {
-                return;
-            }
-
-            if (!$retry && !$settings->get('notify_new', 1)) {
-                return;
+            if ($notification === null || (!empty($notification->submission['is_spam']) && !$settings->get('notify_spam', 0))
+                || !$settings->get('notify_new', 1)) {
+                return true;
             }
 
             PluginHelper::importPlugin('dharmaformnotify');
@@ -82,12 +149,14 @@ final class SubmissionNotificationService
                 'settings'     => $settings,
                 'retry'        => $retry,
             ]));
+
+            return true;
         } catch (\Throwable $error) {
-            // Без контактов и текста заявки в журнале.
             Log::add('Submission notification ' . $submissionId . ': ' . $error::class, Log::ERROR, 'com_dharmaform');
+
+            return false;
         }
     }
-
 
     /** Плагин канала сообщает итог пробной отправки: ключ — получатель (`канал:получатель`) или сам канал, значение — `ok` или код ошибки. */
     public static function report(EventInterface $event, string $key, string $value): void
@@ -138,26 +207,33 @@ final class SubmissionNotificationService
     /** Заявки, у которых есть неотправленное или оборванное уведомление: повтор (задание планировщика). @return int сколько заявок обработано */
     public function retryDue(): int
     {
-        $now   = Factory::getDate();
+        $now   = Factory::getDate()->toSql();
         $stale = Factory::getDate('-' . self::STALE_MINUTES . ' minutes')->toSql();
-        $sql   = 'SELECT DISTINCT submission_id FROM ' . $this->db->quoteName('#__dharmaform_deliveries')
-            . ' WHERE attempts < ' . self::MAX_ATTEMPTS
-            . ' AND ((state = ' . self::STATE_FAILED . ' AND (next_try IS NULL OR next_try <= ' . $this->db->quote($now->toSql()) . '))'
-            . ' OR (state = ' . self::STATE_SENDING . ' AND created < ' . $this->db->quote($stale) . '))';
-        $ids   = array_map('intval', $this->db->setQuery($sql)->loadColumn() ?: []);
-
-        foreach ($ids as $id) {
-            $this->notify($id, true);
+        $db    = $this->db;
+        $pending = $db->setQuery('SELECT id FROM ' . $db->quoteName('#__dharmaform_submissions')
+            . ' WHERE notify_after <= ' . $db->quote($now) . ' ORDER BY notify_after, id', 0, 25)->loadColumn() ?: [];
+        foreach ($pending as $id) {
+            $this->deliverPending((int) $id);
         }
 
-        return \count($ids);
+        $sql = 'SELECT DISTINCT submission_id FROM ' . $db->quoteName('#__dharmaform_deliveries')
+            . ' WHERE attempts < ' . self::MAX_ATTEMPTS
+            . ' AND ((state = ' . self::STATE_FAILED . ' AND (next_try IS NULL OR next_try <= ' . $db->quote($now) . '))'
+            . ' OR (state = ' . self::STATE_SENDING . ' AND claimed_at < ' . $db->quote($stale) . '))'
+            . ' ORDER BY submission_id';
+        $ids = $db->setQuery($sql, 0, 25)->loadColumn() ?: [];
+        foreach ($ids as $id) {
+            $this->notify((int) $id, true);
+        }
+
+        return count($pending) + count($ids);
     }
 
     /**
      * Захватить получателя канала. Вне повтора запись создаётся один раз; при повторе перехватывается ошибочная или
      * оборванная запись. null — отправлять не нужно (уже отправлено или идёт).
      */
-    public function claim(SubmissionNotification $message, string $channel, string $recipient, bool $retry): ?int
+    public function claim(SubmissionNotification $message, string $channel, string $recipient, bool $retry): ?array
     {
         $key    = bin2hex(random_bytes(16));
         $hash   = hash('sha256', mb_strtolower($recipient));
@@ -171,13 +247,17 @@ final class SubmissionNotificationService
                 ->update($db->quoteName('#__dharmaform_deliveries'))
                 ->set($db->quoteName('state') . ' = ' . self::STATE_SENDING)
                 ->set($db->quoteName('claim_key') . ' = :key')
+                ->set($db->quoteName('claimed_at') . ' = :claimed')
                 ->set($db->quoteName('attempts') . ' = ' . $db->quoteName('attempts') . ' + 1')
                 ->set($db->quoteName('error_code') . " = ''")
                 ->where($db->quoteName('submission_id') . ' = :sid')
                 ->where($db->quoteName('channel') . ' = :channel')
                 ->where($db->quoteName('recipient_hash') . ' = :hash')
                 ->where($db->quoteName('attempts') . ' < ' . self::MAX_ATTEMPTS)
-                ->where('(' . $db->quoteName('state') . ' = ' . self::STATE_FAILED . ' OR (' . $db->quoteName('state') . ' = ' . self::STATE_SENDING . ' AND ' . $db->quoteName('created') . ' < :stale))')
+                ->where('((state = ' . self::STATE_FAILED . ' AND (next_try IS NULL OR next_try <= :due))'
+                    . ' OR (state = ' . self::STATE_SENDING . ' AND claimed_at < :stale))')
+                ->bind(':due', $now)
+                ->bind(':claimed', $now)
                 ->bind(':key', $key)
                 ->bind(':sid', $sid, ParameterType::INTEGER)
                 ->bind(':channel', $channel)
@@ -185,29 +265,30 @@ final class SubmissionNotificationService
                 ->bind(':stale', $stale);
             $db->setQuery($query)->execute();
         } else {
-            $query = 'INSERT IGNORE INTO ' . $db->quoteName('#__dharmaform_deliveries') . ' (submission_id, channel, recipient, recipient_hash, state, attempts, claim_key, created)'
-                . ' VALUES (' . $sid . ', ' . $db->quote($channel) . ', ' . $db->quote(mb_substr($recipient, 0, 255)) . ', ' . $db->quote($hash) . ', ' . self::STATE_SENDING . ', 1, ' . $db->quote($key) . ', ' . $db->quote($now) . ')';
+            $query = 'INSERT IGNORE INTO ' . $db->quoteName('#__dharmaform_deliveries') . ' (submission_id, channel, recipient, recipient_hash, state, attempts, claim_key, created, claimed_at)'
+                . ' VALUES (' . $sid . ', ' . $db->quote($channel) . ', ' . $db->quote(mb_substr($recipient, 0, 255)) . ', ' . $db->quote($hash) . ', ' . self::STATE_SENDING . ', 1, ' . $db->quote($key) . ', ' . $db->quote($now) . ', ' . $db->quote($now) . ')';
             $db->setQuery($query)->execute();
         }
 
-        $id = $db->setQuery('SELECT id FROM ' . $db->quoteName('#__dharmaform_deliveries') . ' WHERE claim_key = ' . $db->quote($key) . ' AND submission_id = ' . $sid . ' AND state = ' . self::STATE_SENDING)->loadResult();
+        $row = $db->setQuery('SELECT id, attempts FROM ' . $db->quoteName('#__dharmaform_deliveries') . ' WHERE claim_key = ' . $db->quote($key) . ' AND submission_id = ' . $sid . ' AND state = ' . self::STATE_SENDING)->loadObject();
 
-        return $id ? (int) $id : null;
+        return $row ? ['id' => (int) $row->id, 'key' => $key, 'attempts' => (int) $row->attempts] : null;
     }
 
     /** Записать итог отправки; при ошибке назначается время следующей попытки (всё дольше с каждой). */
-    public function finish(int $deliveryId, bool $sent, string $errorCode = ''): void
+    public function finish(array $claim, bool $sent, string $errorCode = ''): void
     {
         $db       = $this->db;
-        $attempts = (int) $db->setQuery('SELECT attempts FROM ' . $db->quoteName('#__dharmaform_deliveries') . ' WHERE id = ' . $deliveryId)->loadResult();
-        $next     = $sent ? null : Factory::getDate('+' . (10 * max(1, $attempts)) . ' minutes')->toSql();
+        $next     = $sent ? null : Factory::getDate('+' . (10 * max(1, $claim['attempts'])) . ' minutes')->toSql();
         $query    = $db->createQuery()
             ->update($db->quoteName('#__dharmaform_deliveries'))
             ->set($db->quoteName('state') . ' = ' . ($sent ? self::STATE_SENT : self::STATE_FAILED))
             ->set($db->quoteName('sent') . ' = ' . ($sent ? $db->quote(Factory::getDate()->toSql()) : 'NULL'))
             ->set($db->quoteName('next_try') . ' = ' . ($next !== null ? $db->quote($next) : 'NULL'))
             ->set($db->quoteName('error_code') . ' = ' . $db->quote(substr($errorCode, 0, 100)))
-            ->where($db->quoteName('id') . ' = ' . $deliveryId);
+            ->where($db->quoteName('id') . ' = ' . $claim['id'])
+            ->where('state = ' . self::STATE_SENDING)
+            ->where('claim_key = ' . $db->quote($claim['key']));
         $db->setQuery($query)->execute();
     }
 
@@ -239,7 +320,7 @@ final class SubmissionNotificationService
         $files      = [];
 
         foreach ($decode($row->files) as $file) {
-            $path = \is_array($file) && isset($file['name'], $file['path']) ? FileUploader::resolve((string) $file['path']) : null;
+            $path = \is_array($file) && isset($file['name'], $file['path']) ? FileUploader::resolve((string) $file['path'], $row->upload_directory) : null;
 
             if ($path !== null) {
                 $files[] = ['name' => (string) $file['name'], 'path' => $path, 'size' => (int) ($file['size'] ?? 0)];
@@ -253,7 +334,7 @@ final class SubmissionNotificationService
                 'message' => (string) $row->message, 'page_url' => (string) $row->page_url, 'created' => (string) $row->created,
                 'is_spam' => (int) $row->is_spam, 'meta' => $meta,
             ],
-            array_map('strval', array_filter($fields, 'is_scalar')),
+            $fields,
             $files,
             ['title' => (string) ($row->form_title ?? ''), 'code' => (string) ($row->form_code ?? ''), 'params' => array_merge(FormConfig::DEFAULTS, $formParams)],
             array_map('strval', array_filter($utm, 'is_scalar')),

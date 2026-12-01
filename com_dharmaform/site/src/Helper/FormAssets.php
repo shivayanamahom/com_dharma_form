@@ -17,7 +17,6 @@ use Joomla\CMS\Component\ComponentHelper;
 use Joomla\CMS\Document\HtmlDocument;
 use Joomla\CMS\Factory;
 use Joomla\CMS\HTML\HTMLHelper;
-use Joomla\CMS\Plugin\PluginHelper;
 use Joomla\CMS\Router\Route;
 use Joomla\CMS\Uri\Uri;
 
@@ -53,7 +52,7 @@ final class FormAssets
 
     private static bool $full = false;
 
-    /** Нужно ли обновлять токен и метку у форм на странице (страница может лежать в кэше). Настройка `inline_refresh`: auto — только если включён кэш Joomla. */
+    /** Нужно ли обновлять токен и метку у форм на странице (страница может лежать в кэше). Настройка `inline_refresh`: auto — обновление при первом взаимодействии со встроенной формой. */
     public static function refreshInline(): bool
     {
         $mode = (string) ComponentHelper::getParams('com_dharmaform')->get('inline_refresh', 'auto');
@@ -62,7 +61,8 @@ final class FormAssets
             return $mode === 'always';
         }
 
-        return (int) Factory::getApplication()->get('caching', 0) > 0 || PluginHelper::isEnabled('system', 'cache');
+        // CDN и прокси могут кешировать страницу независимо от настроек Joomla.
+        return true;
     }
 
     /**

@@ -89,7 +89,7 @@ final class FormConfig
         'protect_gibberish'   => 1,
         'protect_disposable'  => 1,
         'protect_mx'          => 0,
-        'protect_score_limit' => 3,
+        'protect_score_limit' => 5,
         'protect_stopwords'   => '',
         'retention_days'      => '',
         'notify_channels'     => [],

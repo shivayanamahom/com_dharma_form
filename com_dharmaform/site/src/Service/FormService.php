@@ -73,12 +73,18 @@ final class FormService
             return $out;
         };
 
-        try {
-            $cache = Factory::getContainer()->get(CacheControllerFactoryInterface::class)->createCacheController('callback', ['defaultgroup' => self::CACHE_GROUP]);
+        return self::$memory = self::cached($load, self::CACHE_KEY);
+    }
 
-            return self::$memory = $cache->get($load, [], self::CACHE_KEY, false);
+    private static function cached(callable $load, string $id): ?array
+    {
+        try {
+            $options = ['defaultgroup' => self::CACHE_GROUP, 'caching' => true, 'lifetime' => 2];
+            $cache = Factory::getContainer()->get(CacheControllerFactoryInterface::class)->createCacheController('callback', $options);
+
+            return $cache->get($load, [], $id, false);
         } catch (\Throwable) {
-            return self::$memory = $load();
+            return $load();
         }
     }
 
@@ -97,7 +103,7 @@ final class FormService
     }
 
     /** @return array<string, mixed>|null форма (`FormConfig::fromRow`) или null: нет, не опубликована или нет доступа */
-    public function byCode(string $code): ?array
+    public function byCode(string $code, bool $cacheRender = false): ?array
     {
         $code = (string) preg_replace('~[^A-Za-z0-9._-]+~', '', $code);
 
@@ -105,17 +111,33 @@ final class FormService
             return null;
         }
 
-        // Полное описание (с полями) читается одной строкой и только для показа или отправки формы.
-        if (!isset(self::$full[$code])) {
-            $db  = Factory::getContainer()->get(DatabaseInterface::class);
-            $row = $db->setQuery('SELECT * FROM ' . $db->quoteName('#__dharmaform_forms') . ' WHERE state = 1 AND code = ' . $db->quote($code))->loadObject();
+        // Приём всегда сверяется с базой. Разметка использует кеш описания без пользовательских данных.
+        $key = (int) $cacheRender . ':' . $code;
+        if (!array_key_exists($key, self::$full)) {
+            $load = static function () use ($code): ?array {
+                $db = Factory::getContainer()->get(DatabaseInterface::class);
+                $row = $db->setQuery('SELECT * FROM ' . $db->quoteName('#__dharmaform_forms')
+                    . ' WHERE state = 1 AND code = ' . $db->quote($code))->loadObject();
 
-            self::$full[$code] = $row ? FormConfig::fromRow($row) : null;
+                return $row ? FormConfig::fromRow($row) : null;
+            };
+            self::$full[$key] = $cacheRender ? self::cached($load, 'form:' . $code) : $load();
         }
 
-        $form = self::$full[$code];
+        $form = self::$full[$key];
 
         return $form !== null && self::visible($form) ? $form : null;
+    }
+
+    public function hasInlineForms(): bool
+    {
+        foreach (self::allVisible() as $form) {
+            if ($form['params']['display'] !== 'popup') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** Классы-открыватели всплывающих форм: код формы => список классов (первый — сам код). @return array<string, string[]> */
