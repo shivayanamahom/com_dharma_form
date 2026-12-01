@@ -6,6 +6,22 @@
 		<element>pkg_dharmaform</element>
 		<type>package</type>
 		<client>site</client>
+		<version>0.1.4</version>
+		<infourl title="Dharma Form v0.1.4">https://github.com/shivayanamahom/com_dharma_form/releases/tag/v0.1.4</infourl>
+		<downloads>
+			<downloadurl type="full" format="zip">https://github.com/shivayanamahom/com_dharma_form/releases/download/v0.1.4/pkg_dharma_form-0.1.4.zip</downloadurl>
+		</downloads>
+		<sha256>b10a5b76b81ade4a376413a0cd1c0697f9f4cd6847a9ac361cc7cfe16f87e1f4</sha256>
+		<maintainer>Dharma Design</maintainer>
+		<maintainerurl>https://github.com/shivayanamahom</maintainerurl>
+		<targetplatform name="joomla" version="((5\.([2-9]|\d{2,})|6)\..*)" />
+	</update>
+	<update>
+		<name>Dharma Form</name>
+		<description>Dharma Form — универсальные формы для Joomla 5.2+ и 6+</description>
+		<element>pkg_dharmaform</element>
+		<type>package</type>
+		<client>site</client>
 		<version>0.1.3</version>
 		<infourl title="Dharma Form v0.1.3">https://github.com/shivayanamahom/com_dharma_form/releases/tag/v0.1.3</infourl>
 		<downloads>
